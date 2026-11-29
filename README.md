@@ -25,6 +25,20 @@ automatically move a large amount of data very quickly. Hand-typing in hundreds 
 of instructions was NOT fun.
 
 5 - serial_02.asm
-(coming soon) a program to run a validation program on a Hex file. This will be another
+A program to run a validation program on a Hex file. This will be another
 part of the eventual PIC programmer-handler which loads 6502 programs into the ROM
 automatically.
+
+6 - serial_03.asm
+A combination of serial_01 and serial_02, but with the added functionality I need to
+program EEPROMs through the use of HEX files. This program parses the HEX file to
+determine if it is valid (a la serial_02.asm) and then pushes it to the PIC16. The
+PIC16 then performs block writes to the EEPROM until all the data is loaded. It
+does not check the integrity of the data - that will need to be done manually.
+
+7 - SampleX.hex
+Sample1 - Sample5.hex are test files meant to check the various features of serial_03.
+They display address discontinuities, over-large records, pages not containing a full
+64 bytes of data. The ability to load all five on EEPROM successfully will be considered
+a full confirmation that my tool chain works, and I am ready to start writing
+6502 code. That's good because I am sick of writing x86-64 and PIC16 code.
