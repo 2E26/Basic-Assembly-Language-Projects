@@ -49,25 +49,13 @@
 ;--------------------------------------------------------------------------------------------------
 
 ; Passdown log
-; Date of last entry: 23 October 2026
+; Date of last entry: 
 ;
-; What was done: I wrote the code for responding to a PIC-reported fault into a subroutine
-;		 and replaced the repetitive functions with calls to that routine. I also
-;		 started a subroutine to analyze the fault code and produce the appropriate
-;		 error message. Errors will almost certainly end in programs exiting.
+; What was done: 
 ;
-; What is next:  Finish the error code handler. Write the code to perform a block write to
-;		 the EEPROM. Once a block write is performed, come up with a way to display
-;		 results and then end the program. In later versions, I could add a
-;		 command to read the EEPROM and display the contents on screen. That's also
-;		 a complex task to be done with this simpler programmer-controller.
+; What is next:  
 ;
-; I don't know:  what else needs to be done with this program once the above is done. I still
-;		 should write extra code to ensure I'm not butchering the intended address
-;		 structure of the program. If I remember correctly, I placed the text dump
-;		 for my program in a different area of ROM than the program code. I'm also
-;		 going to need to place the code into defined areas when I make other tools
-;		 for the monitor program to use.
+; I don't know:  
 ;
 
 global _start
@@ -106,6 +94,26 @@ section .data
   error7len:	equ	$ - error7
   error8:	db	"Error - internal error. You royally fucked up somehow.", 0x0A
   error8len:	equ	$ - error8
+  error9:	db	"Error - HEX address encountered higher than stated ROM size.", 0x0A
+  error9len:	equ	$ - error9
+  errorA:	db	"Error - fragmented record or record error. How did you get here?", 0x0A
+  errorAlen:	equ	$ - errorA
+  errorB:	db	"Error - PIC reports invalid input.", 0x0A
+  errorBlen:	equ	$ - errorB
+  errorC:	db	"Error - PIC reports input excessive (too many characters).", 0x0A
+  errorClen:	equ	$ - errorC
+  errorD:	db	"Error - PIC reports a failed increment operation.", 0x0A
+  errorDlen:	equ	$ - errorD
+  errorE:	db	"Error - PIC reports a failed decrement operation.", 0x0A
+  errorElen:	equ	$ - errorE
+  errorF:	db	"Error - PIC reports an operation with unspecified ROM size.", 0x0A
+  errorFlen:	equ	$ - errorF
+  errorG:	db	"Error - PIC reports an out-of-bounds address command.", 0x0A
+  errorGlen:	equ	$ - errorG
+  errorH:	db	"Error - PIC reports an attempted block write with insufficient buffer data.", 0x0A
+  errorHlen:	equ	$ - errorH
+  errorJ:	db	"Error - PIC reports an attempted block write with an invalid address.", 0x0A
+  errorJlen:	equ	$ - errorJ
   
   success1:	db	"HEX file is valid.", 0x0A, 0x0A
   success1len:	equ	$ - success1
@@ -120,6 +128,15 @@ section .data
   intro1len:	equ	$ - intro1
   intro2:	db	"By Jonathan Edwards", 0x0A
   intro2len:	equ	$ - intro2
+  
+  finish1:	db	"EEPROM write operation complete.", 0x0A
+  finish1len:	equ	$ - finish1
+  finish2:	db	"Number of bytes written: "
+  finish2len:	equ	$ - finish2
+  finish3:	db	"Final address written: 0x"
+  finish3len:	equ	$ - finish3
+  finish4:	db	"ROM is ready for use. Go have fun.", 0x0A
+  finish4len:	equ	$ - finish4
 
   eofline:	db	":00000001FF", 0x0A
   eoflinelen:	equ	$ - eofline
@@ -128,12 +145,12 @@ section .data
   
   SerPortName:	db	"/dev/ttyUSB0", 0
   SerPortSize:	equ	$ - SerPortName
-  SPErr01:	db	"Serial port open fail. Exiting.", 0
-  SPErr01Len:	equ	$ - SPErr01
-  SPErr02:	db	"Serial write fail. Exiting.", 0
-  SPErr02Len:	equ	$ - SPErr02
-  SPErr03:	db	"Serial read fail. Exiting.", 0
-  SPErr03Len:	equ	$ - SPErr03
+  SPErr01:	db	"Serial port open fail. Exiting.", 0x0A
+  SPErr01len:	equ	$ - SPErr01
+  SPErr02:	db	"Serial write fail. Exiting.", 0x0A
+  SPErr02len:	equ	$ - SPErr02
+  SPErr03:	db	"Serial read fail. Exiting.", 0x0A
+  SPErr03len:	equ	$ - SPErr03
 
 section .bss
 
@@ -144,6 +161,8 @@ section .bss
   filename:	resb	64				; memory to store filename
   filenamelen:	resb	1				; memory to store filename length
   address:	resw	1				; memory address to write to (16-bit for 6502 type addressing)
+  new_addr:	resw	1				; used to ensure continuity
+  byteswritten:	resw	1				; a running total of all bytes written to EEPROM
   fd1:		resd	1				; to store the first file descriptor (data file)
   fd2:		resd	1				; to store second file descriptor (serial port)  
   inbuf:	resb	256				; empty bytes to be used for input data
@@ -159,6 +178,7 @@ section .bss
   addr_change	resb	1				; -1 (0xFF) if we need to update the address before writing
   decimal_flag	resb	1				; 0 if we print decimal to screen, 1 to print to serial port
   PIC_status	resb	1				; used to return a fault code issued by the PIC
+  write_status	resb	1				; used to indicate reason a page fill and block write was ordered
 
 section .text
 
@@ -170,6 +190,8 @@ _start:
 	mov	qword [rel argc], 0x0000000000000000
 	mov	qword [rel arg1p], 0x0000000000000000
 	mov	word [rel address], 0x0000
+	mov	word [rel new_addr], 0x0000
+	mov	word [rel byteswritten], 0x0000
 	mov	dword [rel fd1], 0x00000000
 	mov	byte [rel inputptr], 0x00
 	mov	byte [rel outputptr], 0x00
@@ -177,6 +199,7 @@ _start:
 	mov	byte [rel temp1], 0x00
 	mov	byte [rel chksumtotal], 0x00
 	mov	byte [rel rom_size], 0x00
+	mov	byte [rel write_status], 0x00
 	
 .memclear:
 	; batch clear the memory buffers before reading/writing
@@ -554,7 +577,7 @@ _start:
 	lea	rsi, [rel success2]
 	call	printtext
 	mov	ax, r8w
-	mov	[rel decimal_flag], 0x00
+	mov	byte [rel decimal_flag], 0x00
 	call	printdecimal
 	mov	rdx, 1
 	lea	rsi, [rel endl]
@@ -563,7 +586,7 @@ _start:
 	lea	rsi, [rel success4]
 	call	printtext
 	mov	ax, r10w
-	mov	[rel decimal_flag], 0x00
+	mov	byte [rel decimal_flag], 0x00
 	call	printdecimal
 	mov	rdx, 1
 	lea	rsi, [rel endl]
@@ -581,7 +604,7 @@ _start:
 	lea	rsi, [rel success2]
 	call	printtext
 	mov	ax, r8w
-	mov	[rel decimal_flag], 0x00
+	mov	byte [rel decimal_flag], 0x00
 	call	printdecimal
 	mov	rdx, 1
 	lea	rsi, [rel endl]
@@ -590,7 +613,7 @@ _start:
 	lea	rsi, [rel success3]
 	call	printtext
 	mov	ax, r9w
-	mov	[rel decimal_flag], 0x00
+	mov	byte [rel decimal_flag], 0x00
 	call	printdecimal
 	mov	rdx, 1
 	lea	rsi, [rel endl]
@@ -599,7 +622,7 @@ _start:
 	lea	rsi, [rel success4]
 	call	printtext
 	mov	ax, r10w
-	mov	[rel decimal_flag], 0x00
+	mov	byte [rel decimal_flag], 0x00
 	call	printdecimal
 	mov	rdx, 1
 	lea	rsi, [rel endl]
@@ -702,10 +725,24 @@ _start:
 	; the first step is to read the record's byte quantity
 	; (default is 0x20, or 32 bytes) and store it in memory. 
 	; Store in R12 to use as a counter later
-	call	ReadIHEXbyte
+	;
+	; we also check if the byte quantity is zero. If so,
+	; the address bytes in the record are burned (read and
+	; not stored anywhere). Then we jump to the record
+	; type handler - the only normal situation where
+	; the data bytes are zero is if we read the EOF record.
+	;
+	call	ReadIHEXByte
 	jc	.readerror
 	mov	byte [rel byteqty], al
 	movzx	r12, byte [rel byteqty]
+	cmp	al, 0x00
+	jnz	.programming_address
+	call	ReadIHEXByte
+	jc	.readerror
+	call	ReadIHEXByte
+	jc	.readerror
+	jmp	.programming_type
 	
 .programming_address:
 	; read and stuff the address to the PIC
@@ -729,8 +766,84 @@ _start:
 	call	ReadIHEXByte
 	jc	.readerror
 	mov	byte [rel address], al
-	cmp	byte [rel addr_change], 0xFF
-	jne	.programming_type
+	
+.programming_address_jumpchk:
+	; this code exists to detect discontinuous data writing
+	; throughout the ROM. If we want to place data in different
+	; parts of the ROM instead of writing one great big block,
+	; we need this routine to keep track of where we are
+	; going versus where the PIC would keep writing data.
+	;
+	; first, check if this is the first run through the loop
+	; this relies on new_addr only being equal to zero when
+	; the program runs for the first time.
+	;
+	cmp	word [rel new_addr], 0x0000
+	je	.programming_address_jumpchk_firstloop
+	;
+	; next, check if the address we just read equals the last
+	; calculated new address. In other words, we are writing
+	; to memory right after the last spot we wrote to memory.
+	;
+	; add the byte quantity for this record to new_addr to
+	; make it point to the next place we should be starting
+	; and continue on with the routine.
+	;
+	mov	ax, [rel address]
+	cmp	ax, [rel new_addr]
+	jne	.programming_address_jumpchk_found
+	movzx	edx, byte [rel byteqty]
+	add	ax, dx
+	mov	[rel new_addr], ax	
+	jmp	.programming_address_boundcheck
+
+.programming_address_jumpchk_found:
+	; if we made it here, we found that the address we just
+	; read doesn't match the contiguous address that we'd
+	; expect data to go into next. In this case, we have to
+	; direct a write of all data remaining in the buffer,
+	; then update address to what we just read. It's kind
+	; of backwards from the way it's normally done.
+	;
+	; we set the write status flag to 1, then check if there
+	; is data in the write buffer. If so, we write it and
+	; then come back to processing the current record.
+	; if not, we simply go to the end where address flags
+	; are modified and similar. 
+	; 
+	; when the data is written, the clean-up routine reads
+	; the status byte as 1. This causes the program to
+	; return to the middle of the routine.
+	;
+	; we also reset the new address variable so it reflects
+	; this record's address plus the number of bytes in
+	; the record. This is for the data we are about to
+	; read and stuff, not the data already in the buffer
+	; that needs to be written out.
+	;	
+	mov	byte [rel write_status], 0x01
+	mov	ax, [rel address]
+	movzx	edx, byte [rel byteqty]
+	add	ax, dx
+	mov	[rel new_addr], ax
+	cmp	byte [rel outputptr], 0x00
+	jz	.programming_finishup_statuscheck
+	jmp	.programming_fill_page
+	
+.programming_address_jumpchk_firstloop:
+	; you are here because this is the first time the address
+	; loop has been run. New_addr is zero for this time and
+	; this time only. We don't do anything except make it
+	; equal to the next memory location after the current
+	; data would be written to ROM
+	; 
+	mov	ax, [rel address]
+	movzx	edx, byte [rel byteqty]
+	add	ax, dx
+	mov	word [rel new_addr], ax
+	jmp	.programming_address_boundcheck
+	
+.programming_address_boundcheck:
 	; perform a check to see if the address is higher than
 	; what we've alleged the ROM can handle
 	;
@@ -754,7 +867,7 @@ _start:
 	je	.programming_address_writeaddress
 	shl	al, 2
 	cmp	al, byte [rel address + 1]
-	jbe	; need to have an invalid address handler
+	jbe	.addresserror
 	; otherwise, we send an "A" command with
 	; the hexadecimal representation of the address bytes
 	
@@ -763,6 +876,8 @@ _start:
 	; literally "A xxxx/n", where xxxx is the four-character
 	; address we want to write. Then, clear the flag we
 	; use to indicate an address write happens.
+	cmp	byte [rel addr_change], 0xFF
+	jne	.programming_type
 	mov	al, 0x41
 	mov	[rel temp1], al
 	mov	edx, 0x01
@@ -819,8 +934,19 @@ _start:
 	jc	.readerror
 	mov	byte [rel rectype], al
 	cmp	al, 0x01
-	jne	.programming_read_data
-	jmp	; end of programming - we found the end of file record
+	jne	.programming_type_zerocheck
+	mov	byte [rel write_status], 0x02
+	cmp	byte [rel outputptr], 0x00
+	jz	.programming_finishup_eof
+	jmp	.programming_fill_page
+
+.programming_type_zerocheck:
+	; if the type is not 01 (EOF) but the record contains zero
+	; data bytes, there is a problem with the record.
+	; Otherwise, keep going as we normally would.
+	cmp	byte [rel byteqty], 0x00
+	jnz	.programming_read_data
+	jmp	.recorderror
 	
 .programming_read_data:
 	; start reading data bytes from the record. Store them in the
@@ -969,6 +1095,80 @@ _start:
 	
 .programming_write_ROM:
 	; instruct PIC to write to the ROM
+	;
+	; 1) send "B nn/n" to the PIC
+	; 2) wait for the PIC's response
+	; 3) 
+	; 4) profit
+	;
+	mov	al, 0x42
+	mov	[rel temp1], al
+	mov	edx, 0x01
+	mov	edi, [rel fd2]
+	lea	rsi, [rel temp1]
+	call	writefile
+	mov	al, 0x20
+	mov	[rel temp1], al
+	call	writefile
+	; get the number of bytes we are going to write 
+	mov	al, [rel outputptr]
+	mov	byte [rel decimal_flag], 0x01
+	call	printdecimal
+	mov	al, 0x0D
+	mov	[rel temp1], al
+	call	writefile
+	; wait for the PIC to respond. In this routine,
+	; it's possible to be waiting a while. This operation
+	; takes some time to complete.
+	call	PIC_Response
+	jnc	.programming_finishup
+	call	PIC_Fault
+	
+.programming_finishup:
+	; clear the output pointer and direct an address change
+	; if r12 isn't zero, go back to the middle of the record
+	; and continue reading data. This should be rare, if it
+	; ever happens at all.
+	; 
+	; if the write status byte is not zero, find out why. That
+	; happens because we had an address discontinuity or
+	; we encountered the EOF record.
+	;
+	mov	ax, [rel byteswritten]
+	movzx	edx, byte [rel outputptr]
+	add	ax, dx
+	mov	[rel byteswritten], ax
+	mov	byte [rel outputptr], 0x00
+	cmp	byte [rel write_status], 0x00
+	jne	.programming_finishup_statuscheck
+	test	r12, r12
+	jnz	.programming_read_data
+	mov	byte [rel addr_change], 0xFF
+	jmp	.programming_loop
+	
+.programming_finishup_statuscheck:
+	; we are here because of a non-sequential address. We
+	; just wrote the rest of our buffer data to the location
+	; we have been writing. Now we need to check the new
+	; address we just read, change to it, and then start
+	; reading data again.
+	;
+	cmp	byte [rel write_status], 0x01
+	jne	.programming_finishup_eof
+	mov	byte [rel addr_change], 0xFF
+	mov	byte [rel write_status], 0x00
+	jmp	.programming_address_boundcheck
+	
+.programming_finishup_eof:
+	; used when we need to exit the main loop after reading
+	; the EOF record. First, we check that the status byte
+	; is 2. We've already checked for 0 and 1. If we get
+	; something besides 2 here, something is wrong.
+	;
+	cmp	byte [rel write_status], 0x02
+	jne	.internalerror
+	jmp	.programming_complete_msg
+	;
 	
 .usageonly:
 	; with no input, the program displays a message
@@ -989,6 +1189,68 @@ _start:
 	lea	rsi, [rel usage5]
 	call	printtext
 	jmp	.exitprogram
+	
+.programming_complete_msg:
+	; display the text stating that the write succeeded.
+	mov	rdx, finish1len
+	lea	rsi, [rel finish1]
+	call	printtext
+	mov	rdx, finish2len
+	lea	rsi, [rel finish2]
+	call	printtext
+	mov	ax, [rel byteswritten]
+	mov	byte [rel decimal_flag], 0x00
+	call	printdecimal
+	mov	rdx, 0x01
+	lea	rsi, [rel endl]
+	call	printtext
+	mov	rdx, finish3len
+	lea	rsi, [rel finish3]
+	call	printtext
+	mov	ax, [rel new_addr]
+	dec	ax
+	mov	[rel new_addr], ax
+	mov	al, byte [rel new_addr + 1]
+	and	al, 0xF0
+	shr	al, 4
+	call	NibbletoASCII
+	jc	.internalerror
+	mov	[rel temp1], al
+	mov	rdx, 1
+	lea	rsi, [rel temp1]
+	call	printtext
+	mov	al, byte [rel new_addr + 1]
+	and	al, 0x0F
+	call	NibbletoASCII
+	jc	.internalerror
+	mov	[rel temp1], al
+	mov	rdx, 1
+	lea	rsi, [rel temp1]
+	call	printtext
+	mov	al, byte [rel new_addr]
+	and	al, 0xF0
+	shr	al, 4
+	call	NibbletoASCII
+	jc	.internalerror
+	mov	[rel temp1], al
+	mov	rdx, 1
+	lea	rsi, [rel temp1]
+	call	printtext
+	mov	al, byte [rel new_addr]
+	and	al, 0x0F
+	call	NibbletoASCII
+	jc	.internalerror
+	mov	[rel temp1], al
+	mov	rdx, 1
+	lea	rsi, [rel temp1]
+	call	printtext
+	mov	rdx, 1
+	lea	rsi, [rel endl]
+	call	printtext	
+	mov	rdx, finish4len
+	lea	rsi, [rel finish4]
+	call	printtext
+	jmp	.closeserial	
 
 .inputerror:
 	inc	byte [rel is_valid]
@@ -1049,8 +1311,68 @@ _start:
 	call	printtext
 	jmp	.closeserial
 	
+.addresserror:
+	mov	rdx, error9len
+	lea	rsi, [rel error9]
+	call	printtext
+	jmp	.closeserial	
+
+.recorderror:
+	mov	rdx, errorAlen
+	lea	rsi, [rel errorA]
+	call	printtext
+	jmp	.closeserial
+
+.PICerror1:
+	mov	rdx, errorBlen
+	lea	rsi, [rel errorB]
+	call	printtext
+	jmp	.closeserial
+	
+.PICerror2:
+	mov	rdx, errorClen
+	lea	rsi, [rel errorC]
+	call	printtext
+	jmp	.closeserial
+
+.PICerror3:
+	mov	rdx, errorDlen
+	lea	rsi, [rel errorD]
+	call	printtext
+	jmp	.closeserial
+	
+.PICerror4:
+	mov	rdx, errorElen
+	lea	rsi, [rel errorE]
+	call	printtext
+	jmp	.closeserial	
+	
+.PICerror5:
+	mov	rdx, errorFlen
+	lea	rsi, [rel errorF]
+	call	printtext
+	jmp	.closeserial
+	
+.PICerror6:
+	mov	rdx, errorGlen
+	lea	rsi, [rel errorG]
+	call	printtext
+	jmp	.closeserial
+	
+.PICerror7:
+	mov	rdx, errorHlen
+	lea	rsi, [rel errorH]
+	call	printtext
+	jmp	.closeserial
+	
+.PICerror8:
+	mov	rdx, errorJlen
+	lea	rsi, [rel errorJ]
+	call	printtext
+	jmp	.closeserial
+	
 .closeserial:
-	xor	rdi
+	xor	rdi, rdi
 	mov	edi, [rel fd2]
 	call	closefile
 
@@ -1456,8 +1778,8 @@ PIC_Response:
 .PIC_Response_loop:
 	call	readfile
 	test	rax, rax
-	js	.serialerror_read
-	jz	.serialerror_read
+	js	_start.serialerror_read
+	jz	_start.serialerror_read
 	cmp	byte [rel temp1], 0x06
 	je	.PIC_Response_success
 	cmp	byte [rel temp1], 0x15
@@ -1466,8 +1788,8 @@ PIC_Response:
 .PIC_Response_success:
 	call	readfile
 	test	rax, rax
-	js	.serialerror_read
-	jz	.serialerror_read
+	js	_start.serialerror_read
+	jz	_start.serialerror_read
 	cmp	byte [rel temp1], 0x04
 	jne	.PIC_Response_success
 	clc
@@ -1475,15 +1797,15 @@ PIC_Response:
 .PIC_Response_fail:
 	call	readfile
 	test	rax, rax
-	js	.serialerror_read
-	jz	.serialerror_read
+	js	_start.serialerror_read
+	jz	_start.serialerror_read
 	mov	al, [rel temp1]
 	mov	[rel PIC_status], al
 .PIC_Response_fail_01:
 	call	readfile
 	test	rax, rax
-	js	.serialerror_read
-	jz	.serialerror_read
+	js	_start.serialerror_read
+	jz	_start.serialerror_read
 	cmp	byte [rel temp1], 0x04
 	jne	.PIC_Response_fail_01
 	stc
@@ -1499,3 +1821,21 @@ PIC_Response:
 ;
 ;--------------------------------------------------------------------
 PIC_Fault:
+	mov	al, byte [rel PIC_status]
+	cmp	al, 0x01
+	je	_start.PICerror1
+	cmp	al, 0x02
+	je	_start.PICerror2
+	cmp	al, 0x03
+	je	_start.PICerror3
+	cmp	al, 0x04
+	je	_start.PICerror4
+	cmp	al, 0x05
+	je	_start.PICerror5
+	cmp	al, 0x06
+	je	_start.PICerror6
+	cmp	al, 0x07
+	je	_start.PICerror7
+	cmp	al, 0x08
+	je	_start.PICerror8
+	jmp	_start.internalerror
