@@ -114,6 +114,8 @@ section .data
   errorHlen:	equ	$ - errorH
   errorJ:	db	"Error - PIC reports an attempted block write with an invalid address.", 0x0A
   errorJlen:	equ	$ - errorJ
+  errorK:	db	"Error - mismatch between data written and data echoed. Damn it.", 0x0A
+  errorKlen:	equ	$ - errorK
   
   success1:	db	"HEX file is valid.", 0x0A, 0x0A
   success1len:	equ	$ - success1
@@ -172,6 +174,7 @@ section .bss
   byteqty:	resb	1				; number of bytes in the current record
   rectype:	resb	1				; used to record the type of record being read
   temp1:	resb	1				; temporary placeholder for one byte
+  temp2:	resb	1				; temporary placeholder for one byte
   chksumtotal:	resb	1				; running total for checksum
   is_valid:	resb	1				; a flag that allows certain other functions to declare the file invalid
   rom_size	resb	1				; used to store the ROM size
@@ -197,6 +200,7 @@ _start:
 	mov	byte [rel outputptr], 0x00
 	mov	byte [rel byteqty], 0x00
 	mov	byte [rel temp1], 0x00
+	mov	byte [rel temp2], 0x00
 	mov	byte [rel chksumtotal], 0x00
 	mov	byte [rel rom_size], 0x00
 	mov	byte [rel write_status], 0x00
@@ -1052,10 +1056,13 @@ _start:
 	; 2) - shift right four (0x03)
 	; 3) - convert to ASCII (0x33, '3')
 	; 4) - send '3' over serial
+	; 4.1) - read the byte echoed back, see if it matches '3'
 	; 5) - read the byte again (0x3A)
 	; 6) - mask off the high nibble (0x0A)
 	; 7) - convert to ASCII (0x41, 'A')
 	; 8) - send 'A' over serial
+	; 8.1) - read the byte echoed back, see if it matches 'A'
+	; 8.2) - read another echoed byte, should be ' '
 	; 9) - increment R13
 	; A) - if R13 equals outputptr, we are done
 	; B) - if not, read the next byte and keep going
@@ -1069,8 +1076,15 @@ _start:
 	call	NibbletoASCII
 	jc	.internalerror
 	mov	[rel temp1], al
+	mov	[rel temp2], al
 	lea	rsi, [rel temp1]
 	call	writefile
+	call	readfile
+	test	rax, rax
+	js	.serialerror_read
+	mov	al, [rel temp2]
+	cmp	[rel temp1], al
+	jne	.dataerror
 	; now we do the second one
 	lea	rsi, [rel outbuf]
 	mov	al, [rsi + r13]
@@ -1078,16 +1092,49 @@ _start:
 	call	NibbletoASCII
 	jc	.internalerror
 	mov	[rel temp1], al
+	mov	[rel temp2], al
 	lea	rsi, [rel temp1]
 	call	writefile
+	call	readfile
+	test	rax, rax
+	js	.serialerror_read
+	mov	al, [rel temp2]
+	cmp	[rel temp1], al
+	jne	.dataerror
+	; the PIC sends a space after the two echoed characters
+	; we read this here so the PIC doesn't have to play catch up
+	; later. Reading back here also allows us to verify data
+	; sent to the PIC.
+	call	readfile
+	test	rax, rax
+	js	.serialerror_read
+	cmp	byte [rel temp1], 0x20
+	jne	.dataerror
 	; writing is complete. Increment the byte counter
 	; and see if we hit the limit.
 	inc	r13
 	cmp	r13b, [rel outputptr]
-	jb	.programming_fill_sendbytes_loop
+	jae	.programming_fill_complete
+	; if we haven't hit the limit, see if we are at
+	; 32 bytes sent. If we are, we need to absorb a 0x0D0A
+	; character set from the PIC data stream
+	test	r13b, 0x1F
+	jnz	.programming_fill_sendbytes_loop
+	call	readfile
+	test	rax, rax
+	js	.serialerror_read
+	cmp	byte [rel temp1], 0x0D
+	jne	.dataerror
+	call	readfile
+	test	rax, rax
+	js	.serialerror_read
+	cmp	byte [rel temp1], 0x0A
+	jne	.dataerror
+	jmp	.programming_fill_sendbytes_loop
+	
+.programming_fill_complete:
 	; we make it here when R13 is equal to the number in
 	; the output pointer. We are done sending bytes.
-
 	; read the serial stream until we read the success/fail bytes
 	call	PIC_Response
 	jnc	.programming_write_ROM
@@ -1308,6 +1355,12 @@ _start:
 .internalerror:
 	mov	rdx, error8len
 	lea	rsi, [rel error8]
+	call	printtext
+	jmp	.closeserial
+	
+.dataerror:
+	mov	rdx, errorKlen
+	lea	rsi, [rel errorK]
 	call	printtext
 	jmp	.closeserial
 	
