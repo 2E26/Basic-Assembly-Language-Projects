@@ -72,7 +72,7 @@ section .data
   u3len:	equ	$ - usage3
   usage4:	db	"inputfile.hex - an Intel HEX file containing code for loading into the ROM", 0x0A
   u4len:	equ	$ - usage4
-  usage5:	db	"This is an accessory program to PIC16 Serial_02.asm", 0x0A
+  usage5:	db	"This is an accessory program to PIC16 EEPROM_02.asm", 0x0A
   u5len:	equ	$ - usage5
   
   op1:		db	"Opening file name: "
@@ -125,6 +125,9 @@ section .data
   success3len:	equ	$ - success3
   success4:	db	"Number of data bytes read: "
   success4len:	equ	$ - success4
+  
+  Pgmin1:	db	"Programming ROM. Please wait.", 0x0A
+  Pgmin1len:	equ	$ - Pgmin1
   
   intro1:	db	"EEPROM Programmer Handler Software", 0x0A
   intro1len:	equ	$ - intro1
@@ -182,6 +185,7 @@ section .bss
   decimal_flag	resb	1				; 0 if we print decimal to screen, 1 to print to serial port
   PIC_status	resb	1				; used to return a fault code issued by the PIC
   write_status	resb	1				; used to indicate reason a page fill and block write was ordered
+  display_ctr	resb	1				; tracks the number of indicator characters on screen (64 max)
 
 section .text
 
@@ -204,6 +208,7 @@ _start:
 	mov	byte [rel chksumtotal], 0x00
 	mov	byte [rel rom_size], 0x00
 	mov	byte [rel write_status], 0x00
+	mov	byte [rel display_ctr], 0x00
 	
 .memclear:
 	; batch clear the memory buffers before reading/writing
@@ -703,6 +708,22 @@ _start:
 	call	PIC_Response
 	jnc	.programming
 	call	PIC_Fault
+
+.printprogrammingmessage:
+	; exactly what it says on the tin - prints a message stating
+	; programming is in progress. During programming, a period
+	; character (0x2E) will be printed each time a block write
+	; is performed. This allows the user to see a visual of the
+	; programming process.
+	mov	rdx, 1
+	lea	rsi, [rel endl]
+	call	printtext
+	mov	rdx, 1
+	lea	rsi, [rel endl]
+	call	printtext
+	mov	rdx, Pgmin1len	
+	lea	rsi, [rel Pgmin1]
+	call	printtext
 		
 .programming:
 	; prepare to program the PIC.
@@ -1172,6 +1193,10 @@ _start:
 	call	PIC_Fault
 	
 .programming_finishup:
+	; for every block write, print a period character (0x2E)
+	; and increment a counter. If the counter reaches 64,
+	; reset it to zero and print a new line character.
+	;
 	; clear the output pointer and direct an address change
 	; if r12 isn't zero, go back to the middle of the record
 	; and continue reading data. This should be rare, if it
@@ -1181,6 +1206,18 @@ _start:
 	; happens because we had an address discontinuity or
 	; we encountered the EOF record.
 	;
+	mov	byte [rel temp1], 0x2E
+	mov	edx, 1
+	lea	rsi, [rel temp1]
+	call	printtext
+	inc	byte [rel display_ctr]
+	cmp	byte [rel display_ctr], 0x40
+	jne	.programming_finishup1
+	mov	byte [rel display_ctr], 0x00
+	mov	edx, 1
+	lea	rsi, [rel endl]
+	call	printtext	
+.programming_finishup1:
 	mov	ax, [rel byteswritten]
 	movzx	edx, byte [rel outputptr]
 	add	ax, dx
